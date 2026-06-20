@@ -203,7 +203,8 @@ const terrainConfig = {
 const ballConfig = {
   radius: 15,
   targetRadius: 10,
-  mass: 1
+  mass: 1,
+  targetMass: 0.6
 }
 
 const indicatorStyle = computed(() => {
@@ -237,16 +238,20 @@ function placeTargetBall() {
   const maxX = canvasWidth - 100
   const minY = 100
   const maxY = canvasHeight / 2
-  
+
   targetBall.value = {
     x: minX + Math.random() * (maxX - minX),
     y: minY + Math.random() * (maxY - minY),
     vx: 0,
     vy: 0,
     type: 'target',
-    radius: ballConfig.targetRadius
+    radius: ballConfig.targetRadius,
+    mass: ballConfig.targetMass,
+    isLob: false,
+    lobProgress: 0,
+    currentHeight: 0
   }
-  
+
   balls.value = [targetBall.value]
 }
 
@@ -331,37 +336,67 @@ function throwBall() {
   const maxSpeed = 25
   const minSpeed = 3
   const speed = minSpeed + (throwPower.value / 100) * (maxSpeed - minSpeed)
-  
-  let vx = Math.cos(angleRad) * speed
-  let vy = Math.sin(angleRad) * speed
-  
-  if (throwType.value === 'lob') {
-    vx *= 0.7
-    vy *= 1.2
+
+  const vx = Math.cos(angleRad) * speed
+  const vy = Math.sin(angleRad) * speed
+
+  const isLob = throwType.value === 'lob'
+
+  let newBall
+  if (isLob) {
+    const totalFrames = 45
+    const simVx = vx * 0.55
+    const simVy = vy * 0.55
+    const endX = Math.max(ballConfig.radius, Math.min(canvasWidth - ballConfig.radius,
+      throwCircle.x + simVx * totalFrames))
+    const endY = Math.max(ballConfig.radius, Math.min(canvasHeight - ballConfig.radius,
+      throwCircle.y + simVy * totalFrames))
+    const lobMaxHeight = 50 + throwPower.value * 1.2
+
+    newBall = {
+      x: throwCircle.x,
+      y: throwCircle.y,
+      startX: throwCircle.x,
+      startY: throwCircle.y,
+      endX: endX,
+      endY: endY,
+      vx: 0,
+      vy: 0,
+      landingVx: simVx,
+      landingVy: simVy,
+      type: currentTeam.value,
+      radius: ballConfig.radius,
+      mass: ballConfig.mass,
+      isLob: true,
+      lobProgress: 0,
+      lobMaxHeight: lobMaxHeight,
+      currentHeight: 0
+    }
+  } else {
+    newBall = {
+      x: throwCircle.x,
+      y: throwCircle.y,
+      vx: vx,
+      vy: vy,
+      type: currentTeam.value,
+      radius: ballConfig.radius,
+      mass: ballConfig.mass,
+      isLob: false,
+      lobProgress: 0,
+      currentHeight: 0
+    }
   }
-  
-  const newBall = {
-    x: throwCircle.x,
-    y: throwCircle.y,
-    vx: vx,
-    vy: vy,
-    type: currentTeam.value,
-    radius: ballConfig.radius,
-    isLob: throwType.value === 'lob',
-    lobHeight: throwType.value === 'lob' ? throwPower.value * 0.5 : 0,
-    lobProgress: 0
-  }
-  
+
   balls.value.push(newBall)
-  
+
   if (currentTeam.value === 'red') {
     redBallsThrown.value++
   } else {
     blueBallsThrown.value++
   }
-  
+
   startAnimation()
-  
+
   setTimeout(() => {
     if (redBallsThrown.value < 3 || blueBallsThrown.value < 3) {
       currentTeam.value = currentTeam.value === 'red' ? 'blue' : 'red'
@@ -377,48 +412,57 @@ function startAnimation() {
 function animate() {
   const config = terrainConfig[terrainType.value]
   let allStopped = true
-  
+
   for (let i = 0; i < balls.value.length; i++) {
     const ball = balls.value[i]
-    
-    if (ball.type === 'target') continue
-    
-    if (Math.abs(ball.vx) > 0.05 || Math.abs(ball.vy) > 0.05) {
+
+    if (ball.isLob && ball.lobProgress < 1) {
       allStopped = false
-      
-      ball.x += ball.vx
-      ball.y += ball.vy
-      
-      ball.vx *= config.friction
-      ball.vy *= config.friction
-      
-      if (ball.x - ball.radius < 0) {
-        ball.x = ball.radius
-        ball.vx = -ball.vx * config.bounce
-      }
-      if (ball.x + ball.radius > canvasWidth) {
-        ball.x = canvasWidth - ball.radius
-        ball.vx = -ball.vx * config.bounce
-      }
-      if (ball.y - ball.radius < 0) {
-        ball.y = ball.radius
-        ball.vy = -ball.vy * config.bounce
-      }
-      if (ball.y + ball.radius > canvasHeight) {
-        ball.y = canvasHeight - ball.radius
-        ball.vy = -ball.vy * config.bounce
-      }
-      
-      for (let j = 0; j < balls.value.length; j++) {
-        if (i !== j) {
-          checkCollision(ball, balls.value[j], config)
-        }
-      }
+      updateLobTrajectory(ball)
+      continue
+    }
+
+    const isMoving = Math.abs(ball.vx) > 0.05 || Math.abs(ball.vy) > 0.05
+    if (!isMoving) continue
+
+    allStopped = false
+
+    ball.x += ball.vx
+    ball.y += ball.vy
+
+    ball.vx *= config.friction
+    ball.vy *= config.friction
+
+    if (ball.x - ball.radius < 0) {
+      ball.x = ball.radius
+      ball.vx = -ball.vx * config.bounce
+    }
+    if (ball.x + ball.radius > canvasWidth) {
+      ball.x = canvasWidth - ball.radius
+      ball.vx = -ball.vx * config.bounce
+    }
+    if (ball.y - ball.radius < 0) {
+      ball.y = ball.radius
+      ball.vy = -ball.vy * config.bounce
+    }
+    if (ball.y + ball.radius > canvasHeight) {
+      ball.y = canvasHeight - ball.radius
+      ball.vy = -ball.vy * config.bounce
     }
   }
-  
+
+  for (let i = 0; i < balls.value.length; i++) {
+    for (let j = i + 1; j < balls.value.length; j++) {
+      const b1 = balls.value[i]
+      const b2 = balls.value[j]
+      if (b1.isLob && b1.lobProgress < 1) continue
+      if (b2.isLob && b2.lobProgress < 1) continue
+      resolveCollision(b1, b2, config)
+    }
+  }
+
   render()
-  
+
   if (allStopped) {
     isAnimating.value = false
     checkRoundComplete()
@@ -427,40 +471,69 @@ function animate() {
   }
 }
 
-function checkCollision(ball1, ball2, config) {
+function updateLobTrajectory(ball) {
+  const totalFrames = 45
+  const t = ball.lobProgress
+  const nextT = Math.min(1, t + 1 / totalFrames)
+
+  const arcHeight = ball.lobMaxHeight
+
+  ball.currentHeight = 4 * arcHeight * nextT * (1 - nextT)
+
+  ball.x = ball.startX + (ball.endX - ball.startX) * nextT
+  ball.y = ball.startY + (ball.endY - ball.startY) * nextT
+
+  ball.lobProgress = nextT
+
+  if (nextT >= 1) {
+    ball.currentHeight = 0
+    ball.isLob = false
+    const landingSpeed = Math.sqrt(ball.landingVx ** 2 + ball.landingVy ** 2)
+    const angle = Math.atan2(ball.landingVy, ball.landingVx)
+    const reduction = 0.55
+    ball.vx = Math.cos(angle) * landingSpeed * reduction
+    ball.vy = Math.sin(angle) * landingSpeed * reduction
+  }
+}
+
+function resolveCollision(ball1, ball2, config) {
   const dx = ball2.x - ball1.x
   const dy = ball2.y - ball1.y
   const dist = Math.sqrt(dx * dx + dy * dy)
   const minDist = ball1.radius + ball2.radius
-  
-  if (dist < minDist && dist > 0) {
-    const nx = dx / dist
-    const ny = dy / dist
-    
-    const dvx = ball1.vx - ball2.vx
-    const dvy = ball1.vy - ball2.vy
-    
-    const dvn = dvx * nx + dvy * ny
-    
-    if (dvn > 0) {
-      const restitution = config.bounce
-      const impulse = 2 * dvn / (1 + 1)
-      
-      ball1.vx -= impulse * nx * restitution
-      ball1.vy -= impulse * ny * restitution
-      ball2.vx += impulse * nx * restitution
-      ball2.vy += impulse * ny * restitution
-      
-      const overlap = minDist - dist
-      const separateX = (overlap / 2) * nx
-      const separateY = (overlap / 2) * ny
-      
-      ball1.x -= separateX
-      ball1.y -= separateY
-      ball2.x += separateX
-      ball2.y += separateY
-    }
-  }
+
+  if (dist >= minDist || dist === 0) return
+
+  const nx = dx / dist
+  const ny = dy / dist
+
+  const dvx = ball1.vx - ball2.vx
+  const dvy = ball1.vy - ball2.vy
+  const dvn = dvx * nx + dvy * ny
+
+  if (dvn <= 0) return
+
+  const m1 = ball1.mass || 1
+  const m2 = ball2.mass || 1
+  const restitution = config.bounce
+  const impulse = (2 * dvn * restitution) / (m1 + m2)
+
+  ball1.vx -= impulse * m2 * nx
+  ball1.vy -= impulse * m2 * ny
+  ball2.vx += impulse * m1 * nx
+  ball2.vy += impulse * m1 * ny
+
+  const overlap = minDist - dist
+  const mTotal = m1 + m2
+  const separateX1 = (overlap * m2 / mTotal) * nx
+  const separateY1 = (overlap * m2 / mTotal) * ny
+  const separateX2 = (overlap * m1 / mTotal) * nx
+  const separateY2 = (overlap * m1 / mTotal) * ny
+
+  ball1.x -= separateX1
+  ball1.y -= separateY1
+  ball2.x += separateX2
+  ball2.y += separateY2
 }
 
 function checkRoundComplete() {
@@ -553,12 +626,12 @@ function resetGame() {
 
 function render() {
   if (!ctx) return
-  
+
   const config = terrainConfig[terrainType.value]
-  
+
   ctx.fillStyle = config.color1
   ctx.fillRect(0, 0, canvasWidth, canvasHeight)
-  
+
   if (terrainType.value === 'sand') {
     for (let i = 0; i < 500; i++) {
       const x = Math.random() * canvasWidth
@@ -582,7 +655,7 @@ function render() {
       ctx.stroke()
     }
   }
-  
+
   ctx.beginPath()
   ctx.arc(throwCircle.x, throwCircle.y, throwCircle.radius, 0, Math.PI * 2)
   ctx.strokeStyle = '#333'
@@ -595,23 +668,33 @@ function render() {
   ctx.lineWidth = 2
   ctx.stroke()
   ctx.setLineDash([])
-  
+
   ctx.fillStyle = 'rgba(0, 0, 0, 0.2)'
   ctx.font = '12px Arial'
   ctx.textAlign = 'center'
   ctx.fillText('投掷圈', throwCircle.x, throwCircle.y + throwCircle.radius + 20)
-  
+
   for (const ball of balls.value) {
+    const h = ball.currentHeight || 0
+
+    if (ball.isLob && ball.lobProgress < 1) {
+      drawLobTrajectory(ball)
+    }
+
     ctx.beginPath()
-    ctx.arc(ball.x, ball.y, ball.radius + 3, 0, Math.PI * 2)
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)'
+    ctx.arc(ball.x, ball.y + h * 0.15, ball.radius + 3, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.08, 0.3 - h * 0.004)})`
     ctx.fill()
-    
+
+    const visualRadius = ball.radius * (1 + h * 0.006)
+    const drawX = ball.x
+    const drawY = ball.y - h
+
     const gradient = ctx.createRadialGradient(
-      ball.x - ball.radius * 0.3, ball.y - ball.radius * 0.3, 0,
-      ball.x, ball.y, ball.radius
+      drawX - visualRadius * 0.3, drawY - visualRadius * 0.3, 0,
+      drawX, drawY, visualRadius
     )
-    
+
     if (ball.type === 'target') {
       gradient.addColorStop(0, '#ffffff')
       gradient.addColorStop(0.7, '#f0f0f0')
@@ -625,23 +708,23 @@ function render() {
       gradient.addColorStop(0.7, '#1e88e5')
       gradient.addColorStop(1, '#0d47a1')
     }
-    
+
     ctx.beginPath()
-    ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2)
+    ctx.arc(drawX, drawY, visualRadius, 0, Math.PI * 2)
     ctx.fillStyle = gradient
     ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)'
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.5 + h * 0.003})`
     ctx.lineWidth = 1
     ctx.stroke()
-    
+
     if (ball.type !== 'target') {
       ctx.beginPath()
-      ctx.arc(ball.x - ball.radius * 0.3, ball.y - ball.radius * 0.3, ball.radius * 0.2, 0, Math.PI * 2)
+      ctx.arc(drawX - visualRadius * 0.3, drawY - visualRadius * 0.3, visualRadius * 0.2, 0, Math.PI * 2)
       ctx.fillStyle = 'rgba(255, 255, 255, 0.6)'
       ctx.fill()
     }
   }
-  
+
   if (targetBall.value && !isAnimating.value && !roundComplete.value && !gameOver.value) {
     playerBalls.value.forEach(ball => {
       ctx.beginPath()
@@ -652,11 +735,11 @@ function render() {
       ctx.lineWidth = 1
       ctx.stroke()
       ctx.setLineDash([])
-      
+
       const midX = (ball.x + targetBall.value.x) / 2
       const midY = (ball.y + targetBall.value.y) / 2
       const dist = Math.sqrt(
-        (ball.x - targetBall.value.x) ** 2 + 
+        (ball.x - targetBall.value.x) ** 2 +
         (ball.y - targetBall.value.y) ** 2
       )
       ctx.fillStyle = 'rgba(0, 0, 0, 0.6)'
@@ -664,6 +747,39 @@ function render() {
       ctx.textAlign = 'center'
       ctx.fillText(dist.toFixed(0), midX, midY)
     })
+  }
+}
+
+function drawLobTrajectory(ball) {
+  const t = ball.lobProgress
+  const steps = 20
+  const samples = []
+
+  for (let i = 0; i <= steps; i++) {
+    const s = i / steps
+    if (s > t) break
+    const x = ball.startX + (ball.endX - ball.startX) * s
+    const y = ball.startY + (ball.endY - ball.startY) * s
+    const h = 4 * ball.lobMaxHeight * s * (1 - s)
+    samples.push({ x, y, h, s })
+  }
+
+  if (samples.length < 2) return
+
+  for (let i = 1; i < samples.length; i++) {
+    const p0 = samples[i - 1]
+    const p1 = samples[i]
+    const alpha = 0.1 + p1.s * 0.35
+    ctx.beginPath()
+    ctx.moveTo(p0.x, p0.y - p0.h)
+    ctx.lineTo(p1.x, p1.y - p1.h)
+    ctx.strokeStyle = ball.type === 'red'
+      ? `rgba(229, 57, 53, ${alpha})`
+      : ball.type === 'blue'
+        ? `rgba(30, 136, 229, ${alpha})`
+        : `rgba(200, 200, 200, ${alpha})`
+    ctx.lineWidth = 2 + p1.s * 2
+    ctx.stroke()
   }
 }
 
